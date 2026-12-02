@@ -146,6 +146,19 @@ for probe in "hit:name=YFL039C&type=dna" "miss:name=ZZZNOTAGENE&type=dna"; do
   else bad "?name= $label exceeded the budget" "took ${secs}s, cap is 15s"; fi
 done
 
+# type=pep is SGD's spelling, and yeastgenome.org gene pages link with it.
+# Unrecognised types fall through to DNA rather than erroring, so this failed
+# silently: the caller asked for a protein and got the 1,128 nt gene. The pair
+# is asserted together, because a check on pep alone would also pass if every
+# type returned protein.
+jsoncheck "?type=pep returns the protein, as yeastgenome.org links expect" \
+  "blast/SGD/R64-5-1m/searchdata.json?name=YFL039C&type=pep" \
+  "d.get('query') and len(''.join(d['query'].split(chr(10))[1:])) < 500"
+
+jsoncheck "?type=dna still returns the nucleotide sequence" \
+  "blast/SGD/R64-5-1m/searchdata.json?name=YFL039C&type=dna" \
+  "d.get('query') and len(''.join(d['query'].split(chr(10))[1:])) > 1000"
+
 # Gene symbols only resolve on SGD's main dataset via the name index, since its
 # deflines carry no [gene=] tag.
 jsoncheck "?name=ACT1 resolves a gene symbol on the main SGD dataset" \

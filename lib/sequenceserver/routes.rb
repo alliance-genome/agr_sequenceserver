@@ -667,12 +667,27 @@ module SequenceServer
     # ?name= against it unchanged.
     NAME_DISPLAY_SUFFIX = '.names.display.json'
 
+    # What `?type=` may say to ask for the protein sequence.
+    #
+    # `pep` is SGD's spelling, and it is the one that matters: yeastgenome.org
+    # gene pages link to /blast-sgd?name=ACT1&type=pep and /blast-fungal the
+    # same way, so those links are expected to work here unchanged when SGD
+    # switches over. It was absent until 2026-12-02, and the failure was silent
+    # rather than loud: an unrecognised type falls through to DNA, so
+    # ?name=YFL039C&type=pep returned the 1,128 nt gene where the caller asked
+    # for the 376 aa protein.
+    #
+    # The others are kept because they already worked and something may be
+    # using them.
+    PROTEIN_TYPE_ALIASES = %w[protein prot pep peptide aa].freeze
+
     # Resolve a gene name or locus tag (e.g. YFL039C) to a FASTA sequence, so
-    # that /blast/SGD/<version>/?name=YFL039C&type=dna can prefill the query box.
+    # that /blast/SGD/<version>/?name=YFL039C&type=dna can prefill the query
+    # box. `type=pep` asks for the protein; see PROTEIN_TYPE_ALIASES.
     def lookup_sequence_by_name(name, type, _database_dir)
       return nil unless name =~ /\A[a-zA-Z0-9_\-.]+\z/
 
-      want_protein = %w[protein prot aa].include?(type.to_s.downcase)
+      want_protein = PROTEIN_TYPE_ALIASES.include?(type.to_s.downcase)
       key = name.downcase
       search_pattern = /\[locus_tag=#{Regexp.escape(name)}\]|\[gene=#{Regexp.escape(name)}\]/
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + NAME_LOOKUP_BUDGET_SECONDS
