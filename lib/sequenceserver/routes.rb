@@ -681,6 +681,16 @@ module SequenceServer
     # using them.
     PROTEIN_TYPE_ALIASES = %w[protein prot pep peptide aa].freeze
 
+    # Database titles that name a deployment's reference organism, preferred by
+    # a ?name= lookup over the other organisms beside it.
+    #
+    # Only SGD's fungal deployment has the problem today: 312 databases of
+    # which 3 are S. cerevisiae, against a main SGD deployment that is
+    # cerevisiae throughout. WB and FB carry many species too, but neither is
+    # linked to by ?name= from a MOD gene page, so neither has a reference to
+    # prefer. Adding one is adding a pattern here.
+    REFERENCE_ORGANISM_TITLE = /S_cerevisiae|S288C/i.freeze
+
     # Resolve a gene name or locus tag (e.g. YFL039C) to a FASTA sequence, so
     # that /blast/SGD/<version>/?name=YFL039C&type=dna can prefill the query
     # box. `type=pep` asks for the protein; see PROTEIN_TYPE_ALIASES.
@@ -694,9 +704,29 @@ module SequenceServer
 
       candidates = Database.select { |db| want_protein == (db.type == 'protein') }
 
-      # gene= and locus_tag= tags only occur on coding-sequence deflines, so try
-      # those databases first; a hit then usually costs one lookup instead of many.
-      candidates.sort_by! { |db| db.title.to_s.match?(/coding|cds/i) ? 0 : 1 }
+      # Order decides the answer, not just the cost, so both keys matter.
+      #
+      # gene= and locus_tag= tags only occur on coding-sequence deflines, so
+      # coding databases come first; a hit then usually costs one lookup
+      # instead of many.
+      #
+      # The reference organism comes first within that, because a gene symbol
+      # is not unique across a multi-organism deployment. SGD's fungal set has
+      # 208 nucleotide databases and many carry an ACT1, so whichever was
+      # scanned first won: ?name=ACT1 on R64-5-1f answered with
+      # NC_032089.1_cds_XP_019330727 from another fungus. A systematic name hid
+      # the problem, since only S. cerevisiae has a YFL039C. SGD reported it on
+      # 2026-12-03, because their gene pages link here expecting the S288C
+      # sequence.
+      #
+      # Keyed on the title rather than a config field: the reference organism
+      # of a deployment is not declared anywhere, and the deployments that
+      # need this name their reference databases after it.
+      reference = REFERENCE_ORGANISM_TITLE
+      candidates.sort_by! do |db|
+        title = db.title.to_s
+        [title.match?(/coding|cds/i) ? 0 : 1, title.match?(reference) ? 0 : 1, title]
+      end
 
       candidates.each do |db|
         index = name_index_for(db)
