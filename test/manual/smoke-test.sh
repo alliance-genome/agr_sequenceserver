@@ -159,6 +159,20 @@ jsoncheck "?type=dna still returns the nucleotide sequence" \
   "blast/SGD/R64-5-1m/searchdata.json?name=YFL039C&type=dna" \
   "d.get('query') and len(''.join(d['query'].split(chr(10))[1:])) > 1000"
 
+# A gene symbol is not unique across a multi-organism deployment, so order
+# decides the answer. SGD's fungal set has 208 nucleotide databases and many
+# carry an ACT1; whichever was scanned first won, and ?name=ACT1 answered with
+# NC_032089.1_cds_XP_019330727 from another fungus. The reference organism is
+# preferred now. A systematic name hid this, since only S. cerevisiae has a
+# YFL039C, so the symbol is what to assert.
+jsoncheck "?name=ACT1 on the fungal set resolves to S. cerevisiae" \
+  "blast/$SGD_FUNGAL/searchdata.json?name=ACT1" \
+  "d.get('query') and 'NC_001138.5' in d['query'].split(chr(10))[0]"
+
+jsoncheck "?name=ACT1 and ?name=YFL039C agree on the fungal set" \
+  "blast/$SGD_FUNGAL/searchdata.json?name=ACT1" \
+  "d.get('query') and 'gene=ACT1' in d['query'].split(chr(10))[0]"
+
 # Gene symbols only resolve on SGD's main dataset via the name index, since its
 # deflines carry no [gene=] tag.
 jsoncheck "?name=ACT1 resolves a gene symbol on the main SGD dataset" \
