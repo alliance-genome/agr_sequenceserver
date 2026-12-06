@@ -193,6 +193,8 @@ module SequenceServer
       # Support ?name=YFL039C&type=dna to look up a gene by locus tag
       if !query_sequence && params[:name]
         query_sequence = lookup_sequence_by_name(params[:name], params[:type] || 'dna', env_database_dir)
+        query_sequence ||= lookup_sequence_in_fallback(params[:segment1], params[:segment2],
+                                                      params[:name], params[:type] || 'dna')
       end
 
       searchdata = {
@@ -690,6 +692,74 @@ module SequenceServer
     # linked to by ?name= from a MOD gene page, so neither has a reference to
     # prefer. Adding one is adding a pattern here.
     REFERENCE_ORGANISM_TITLE = /S_cerevisiae|S288C/i.freeze
+
+    # Deployments whose ?name= lookups fall back to a sibling's databases.
+    #
+    # SGD's fungal deployment cannot answer a ?name= lookup for two of the
+    # three things yeastgenome.org links with. Its protein deflines carry no
+    # [gene=] or [locus_tag=] tag at all, reading
+    # "Coq21p [Saccharomyces cerevisiae S288C]", and their name indexes hold
+    # RefSeq accessions with no symbols, so ?type=protein finds nothing; and it
+    # has no non-coding databases, so a tRNA such as YNCN0020C finds nothing
+    # either. SGD reported both on 2026-12-05, since their gene pages link to
+    # /blast-fungal with a systematic name for 8,076 loci and with
+    # ?type=protein for 6,719 of them.
+    #
+    # The sibling R64-5-1m deployment is SGD's own cerevisiae data and already
+    # resolves all three cases, so the fallback reads its databases rather than
+    # reindexing the fungal set's 104 protein databases. SGD proposed this.
+    #
+    # The alternative was their new backend.yeastgenome.org/locus/{name}/
+    # blast_sequence endpoint, which also answers all three. Not taken: it puts
+    # a third-party HTTP call on a page load, where this reads files already on
+    # the volume. Worth revisiting if the fungal and main releases ever drift
+    # apart, since the fallback assumes they describe the same genes.
+    #
+    # Keyed on [mod, version]. Nothing else needs it today, and a fallback is
+    # a claim that two deployments describe the same organism, so it is listed
+    # rather than guessed.
+    NAME_LOOKUP_FALLBACK = {
+      %w[SGD R64-5-1f] => %w[SGD R64-5-1m]
+    }.freeze
+
+    # Resolve a ?name= lookup against a sibling deployment's databases.
+    #
+    # Database.collection is thread-local while serving a request
+    # (database.rb:187-196), so swapping it here is invisible to every other
+    # request. It is restored before returning, because the caller goes on to
+    # build the response from it.
+    def lookup_sequence_in_fallback(mod, version, name, type)
+      target = NAME_LOOKUP_FALLBACK[[mod, version]]
+      return nil unless target
+
+      # Built here rather than through database_dir_for, which answers a
+      # missing directory with `not_found`. That is a Sinatra `throw :halt`
+      # rather than an exception, so it cannot be rescued and would turn an
+      # undeployed sibling into a 404 for the whole search page. A missing
+      # fallback is not an error: the lookup found nothing, which is what it
+      # would have reported anyway.
+      fallback_dir = File.join(SequenceServer.config[:database_dir], target[0],
+                               target[1], 'databases')
+      return nil unless File.directory?(fallback_dir)
+
+      # A scanner of its own, not makeblastdb(fallback_dir). That helper
+      # memoises on @makeblastdb and ignores its argument
+      # (routes.rb:615-617), so asking it for a second directory hands back
+      # the first one's scanner and the collection never changes. The first
+      # version of this method did exactly that and the fallback silently did
+      # nothing.
+      scanner = MAKEBLASTDB.new(fallback_dir)
+      scanner.scan
+      return nil unless scanner.any_formatted?
+
+      saved = Database.all
+      begin
+        Database.collection = scanner.formatted_fastas
+        lookup_sequence_by_name(name, type, fallback_dir)
+      ensure
+        Database.collection = saved
+      end
+    end
 
     # Resolve a gene name or locus tag (e.g. YFL039C) to a FASTA sequence, so
     # that /blast/SGD/<version>/?name=YFL039C&type=dna can prefill the query

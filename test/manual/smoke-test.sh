@@ -173,6 +173,26 @@ jsoncheck "?name=ACT1 and ?name=YFL039C agree on the fungal set" \
   "blast/$SGD_FUNGAL/searchdata.json?name=ACT1" \
   "d.get('query') and 'gene=ACT1' in d['query'].split(chr(10))[0]"
 
+# The fungal set cannot answer two of the three things yeastgenome.org links
+# with: its protein deflines carry no gene tags, and it has no non-coding
+# databases. Both fall back to the sibling R64-5-1m deployment, so the search
+# still runs against the 312 fungal databases while the query box gets SGD's
+# own record. SGD reported both on 2026-12-05.
+jsoncheck "?type=protein on the fungal set falls back to SGD's own record" \
+  "blast/$SGD_FUNGAL/searchdata.json?name=YFL039C&type=protein" \
+  "d.get('query') and 'SGDID:S000001855' in d['query'].split(chr(10))[0]"
+
+jsoncheck "a non-coding feature on the fungal set resolves" \
+  "blast/$SGD_FUNGAL/searchdata.json?name=YNCN0020C" \
+  "d.get('query') and 'YNCN0020C' in d['query'].split(chr(10))[0]"
+
+# The fallback must not change what is searched. A query box filled from the
+# sibling deployment beside a database list from the sibling deployment would
+# be a different bug, and a harder one to notice.
+jsoncheck "the fallback leaves the fungal database list alone" \
+  "blast/$SGD_FUNGAL/searchdata.json?name=YFL039C&type=protein" \
+  "len(d['database'] if isinstance(d['database'], list) else d['database']) > 300"
+
 # Gene symbols only resolve on SGD's main dataset via the name index, since its
 # deflines carry no [gene=] tag.
 jsoncheck "?name=ACT1 resolves a gene symbol on the main SGD dataset" \
