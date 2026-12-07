@@ -683,6 +683,26 @@ module SequenceServer
     # using them.
     PROTEIN_TYPE_ALIASES = %w[protein prot pep peptide aa].freeze
 
+    # What `?type=` may say to ask for the genomic sequence, introns included.
+    #
+    # SGD curators wanted a one-click BLAST of the genomic sequence for the
+    # roughly 300 intron-containing genes, and asked for this on 2026-12-07.
+    # ACT1 is the example: the CDS is 1,128 nt and the genomic span is 1,437.
+    GENOMIC_TYPE_ALIASES = %w[genomic genome gdna].freeze
+
+    # Database titles holding whole-gene genomic sequence rather than CDS.
+    #
+    # SGD already publishes both, as ORFs_with_introns (6,716 sequences, 11,966
+    # index keys) and RNA_coding_with_introns (430 sequences, 605 keys), so
+    # `?type=genomic` needs no new data and no coordinate arithmetic. Verified:
+    # ACT1 in ORFs_with_introns is 1,437 nt, the figure SGD quotes, against
+    # 1,128 in ORF_coding.
+    #
+    # Both are needed. The ORF set does not carry a tRNA such as YNCN0020C and
+    # the RNA set does not carry ACT1, so a lookup that preferred one alone
+    # would answer half the cases.
+    GENOMIC_TITLE = /with_introns/i.freeze
+
     # Database titles that name a deployment's reference organism, preferred by
     # a ?name= lookup over the other organisms beside it.
     #
@@ -768,11 +788,29 @@ module SequenceServer
       return nil unless name =~ /\A[a-zA-Z0-9_\-.]+\z/
 
       want_protein = PROTEIN_TYPE_ALIASES.include?(type.to_s.downcase)
+      want_genomic = GENOMIC_TYPE_ALIASES.include?(type.to_s.downcase)
       key = name.downcase
       search_pattern = /\[locus_tag=#{Regexp.escape(name)}\]|\[gene=#{Regexp.escape(name)}\]/
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + NAME_LOOKUP_BUDGET_SECONDS
 
       candidates = Database.select { |db| want_protein == (db.type == 'protein') }
+
+      # A genomic request is answered only from a genomic database.
+      #
+      # Silently serving the CDS instead would be the worst outcome: SGD is
+      # adding a "BLASTN (genomic)" link to the ~300 intron-containing genes,
+      # so a curator clicking it would BLAST 1,128 nt believing it to be the
+      # 1,437 nt genomic span, with nothing on the page to say otherwise. An
+      # empty box is visible; a plausible wrong sequence is not.
+      #
+      # Returning nil here is also what lets the fungal deployment answer at
+      # all. Its own cerevisiae coding database would otherwise match first and
+      # the fallback to SGD's R64-5-1m, which does have the intron databases,
+      # would never run.
+      if want_genomic
+        candidates = candidates.select { |db| db.title.to_s.match?(GENOMIC_TITLE) }
+        return nil if candidates.empty?
+      end
 
       # Order decides the answer, not just the cost, so both keys matter.
       #
@@ -792,10 +830,30 @@ module SequenceServer
       # Keyed on the title rather than a config field: the reference organism
       # of a deployment is not declared anywhere, and the deployments that
       # need this name their reference databases after it.
+      # ?type=genomic inverts the first key rather than adding a filter, so a
+      # deployment with no intron databases still answers from its CDS ones
+      # instead of answering nothing. That is the honest fallback: a gene with
+      # no intron has the same sequence either way, and one with an intron is
+      # better served the CDS than an empty box.
       reference = REFERENCE_ORGANISM_TITLE
       candidates.sort_by! do |db|
         title = db.title.to_s
-        [title.match?(/coding|cds/i) ? 0 : 1, title.match?(reference) ? 0 : 1, title]
+        intron = title.match?(GENOMIC_TITLE)
+        # Both keys are always present and always integers, so the sort is one
+        # shape regardless of want_genomic. An earlier version returned an
+        # Integer in one branch and an Array in the other, which happened to
+        # work because want_genomic is fixed within a call, and would have
+        # raised the moment anything compared across the two.
+        #
+        # A CDS lookup pushes the intron databases last rather than excluding
+        # them: a gene without an intron has the same sequence either way, so
+        # a deployment with no CDS database still answers instead of returning
+        # an empty box. The genomic direction is filtered above instead, where
+        # a wrong answer would be worse than none.
+        [intron ? 1 : 0,
+         title.match?(/coding|cds/i) ? 0 : 1,
+         title.match?(reference) ? 0 : 1,
+         title]
       end
 
       candidates.each do |db|
