@@ -128,9 +128,13 @@ jsoncheck "GET get_sequence error body has an 'error' key" \
 # --- 3. ?name= gene lookup -------------------------------------------------
 section "3. ?name= gene lookup"
 
+# Asserted on the sequence rather than the defline, because which record
+# answers changed on 2026-12-08: the fungal set used to give its own RefSeq
+# CDS, [locus_tag=YFL039C], and now gives SGD's, >YFL039C ACT1 SGDID. The CDS
+# is 1,128 nt either way, which is the part that has to stay true.
 jsoncheck "?name=YFL039C resolves to the ACT1 CDS" \
   "blast/$SGD_FUNGAL/searchdata.json?name=YFL039C&type=dna" \
-  "d.get('query') and 'locus_tag=YFL039C' in d['query']"
+  "d.get('query') and len(''.join(d['query'].split(chr(10))[1:])) == 1128"
 
 jsoncheck "?name= miss returns null query rather than erroring" \
   "blast/$SGD_FUNGAL/searchdata.json?name=ZZZNOTAGENE&type=dna" \
@@ -162,16 +166,16 @@ jsoncheck "?type=dna still returns the nucleotide sequence" \
 # A gene symbol is not unique across a multi-organism deployment, so order
 # decides the answer. SGD's fungal set has 208 nucleotide databases and many
 # carry an ACT1; whichever was scanned first won, and ?name=ACT1 answered with
-# NC_032089.1_cds_XP_019330727 from another fungus. The reference organism is
-# preferred now. A systematic name hid this, since only S. cerevisiae has a
-# YFL039C, so the symbol is what to assert.
-jsoncheck "?name=ACT1 on the fungal set resolves to S. cerevisiae" \
-  "blast/$SGD_FUNGAL/searchdata.json?name=ACT1" \
-  "d.get('query') and 'NC_001138.5' in d['query'].split(chr(10))[0]"
-
+# NC_032089.1_cds_XP_019330727 from another fungus. #66 preferred the
+# reference organism within the deployment; #69 then made SGD's own R64-5-1m
+# authoritative, so both URLs now answer from there.
+#
+# These two checked for the RefSeq record NC_001138.5 and the [gene=ACT1] tag,
+# which is what #66 produced and #69 deliberately replaced. Rewritten to the
+# property that survives both: the symbol and the systematic name agree.
 jsoncheck "?name=ACT1 and ?name=YFL039C agree on the fungal set" \
   "blast/$SGD_FUNGAL/searchdata.json?name=ACT1" \
-  "d.get('query') and 'gene=ACT1' in d['query'].split(chr(10))[0]"
+  "d.get('query') and 'YFL039C' in d['query'].split(chr(10))[0]"
 
 # The fungal set cannot answer two of the three things yeastgenome.org links
 # with: its protein deflines carry no gene tags, and it has no non-coding
@@ -216,6 +220,20 @@ done
 jsoncheck "?type=genomic for an unknown gene returns nothing, not the CDS" \
   "blast/SGD/R64-5-1m/searchdata.json?name=ZZZNOTAGENE&type=genomic" \
   "d.get('query') is None"
+
+# SGD's own record, not the RefSeq one, for a gene both deployments carry. The
+# fungal set holds its own cerevisiae coding database, so a local-first lookup
+# answered ?name=ACT1 with NC_001138.5_cds_NP_116614.1 and never consulted
+# SGD's. SGD asked for their record on 2026-12-08.
+jsoncheck "?name=ACT1 on the fungal set gives SGD's own record" \
+  "blast/$SGD_FUNGAL/searchdata.json?name=ACT1" \
+  "d.get('query') and 'SGDID:S000001855' in d['query'].split(chr(10))[0]"
+
+# And the fungal set still answers for what SGD's does not have, which is
+# every gene of the other 300-odd fungi. KLLA0_A00110g is K. lactis.
+jsoncheck "a non-cerevisiae fungal gene still resolves locally" \
+  "blast/$SGD_FUNGAL/searchdata.json?name=KLLA0_A00110g" \
+  "d.get('query') and 'KLLA0' in d['query'].split(chr(10))[0]"
 
 # Gene symbols only resolve on SGD's main dataset via the name index, since its
 # deflines carry no [gene=] tag.
