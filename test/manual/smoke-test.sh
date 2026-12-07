@@ -193,6 +193,30 @@ jsoncheck "the fallback leaves the fungal database list alone" \
   "blast/$SGD_FUNGAL/searchdata.json?name=YFL039C&type=protein" \
   "len(d['database'] if isinstance(d['database'], list) else d['database']) > 300"
 
+# type=genomic gives the whole gene, introns included. SGD is adding a
+# "BLASTN (genomic)" link to the ~300 intron-containing genes, and ACT1 is the
+# example they quote: 1,128 nt as CDS, 1,437 nt genomic. Both deployments must
+# answer, the fungal one through the fallback, since it has no intron
+# databases of its own.
+for sgd_env in "SGD/R64-5-1m" "$SGD_FUNGAL"; do
+  jsoncheck "?type=genomic gives the 1437 nt ACT1 span on $sgd_env" \
+    "blast/$sgd_env/searchdata.json?name=ACT1&type=genomic" \
+    "d.get('query') and len(''.join(d['query'].split(chr(10))[1:])) == 1437"
+
+  # The pair matters more than either alone: a check on genomic by itself
+  # would also pass if every type had started returning the genomic span.
+  jsoncheck "?name=ACT1 without a type still gives the CDS on $sgd_env" \
+    "blast/$sgd_env/searchdata.json?name=ACT1" \
+    "d.get('query') and len(''.join(d['query'].split(chr(10))[1:])) == 1128"
+done
+
+# A genomic request is answered only from a genomic database. Serving the CDS
+# instead would put 1,128 nt in the box under a link that says genomic, which
+# is worse than an empty box because nothing on the page contradicts it.
+jsoncheck "?type=genomic for an unknown gene returns nothing, not the CDS" \
+  "blast/SGD/R64-5-1m/searchdata.json?name=ZZZNOTAGENE&type=genomic" \
+  "d.get('query') is None"
+
 # Gene symbols only resolve on SGD's main dataset via the name index, since its
 # deflines carry no [gene=] tag.
 jsoncheck "?name=ACT1 resolves a gene symbol on the main SGD dataset" \
