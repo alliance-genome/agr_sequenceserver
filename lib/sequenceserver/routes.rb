@@ -190,11 +190,18 @@ module SequenceServer
 
       query_sequence = Database.retrieve(params[:query])
 
-      # Support ?name=YFL039C&type=dna to look up a gene by locus tag
+      # Support ?name=YFL039C&type=dna to look up a gene by locus tag.
+      #
+      # The preferred deployment is consulted first, then this one. Order
+      # matters: SGD's fungal set holds its own cerevisiae coding database, so
+      # a local-first lookup answered ?name=ACT1 with the RefSeq record
+      # NC_001138.5_cds_NP_116614.1 and never reached SGD's own. SGD asked for
+      # their record on 2026-12-08.
       if !query_sequence && params[:name]
-        query_sequence = lookup_sequence_by_name(params[:name], params[:type] || 'dna', env_database_dir)
-        query_sequence ||= lookup_sequence_in_fallback(params[:segment1], params[:segment2],
-                                                      params[:name], params[:type] || 'dna')
+        type = params[:type] || 'dna'
+        query_sequence = lookup_sequence_in_preferred(params[:segment1], params[:segment2],
+                                                     params[:name], type)
+        query_sequence ||= lookup_sequence_by_name(params[:name], type, env_database_dir)
       end
 
       searchdata = {
@@ -713,7 +720,7 @@ module SequenceServer
     # prefer. Adding one is adding a pattern here.
     REFERENCE_ORGANISM_TITLE = /S_cerevisiae|S288C/i.freeze
 
-    # Deployments whose ?name= lookups fall back to a sibling's databases.
+    # Deployments whose ?name= lookups read a sibling's databases first.
     #
     # SGD's fungal deployment cannot answer a ?name= lookup for two of the
     # three things yeastgenome.org links with. Its protein deflines carry no
@@ -726,8 +733,16 @@ module SequenceServer
     # ?type=protein for 6,719 of them.
     #
     # The sibling R64-5-1m deployment is SGD's own cerevisiae data and already
-    # resolves all three cases, so the fallback reads its databases rather than
+    # resolves all three cases, so the lookup reads its databases rather than
     # reindexing the fungal set's 104 protein databases. SGD proposed this.
+    #
+    # It is consulted FIRST, not as a fallback, which is the 2026-12-08
+    # revision. The fungal set has its own cerevisiae coding database, so a
+    # local-first lookup answered ?name=ACT1 from it and the sibling never ran:
+    # SGD's gene pages got the RefSeq record NC_001138.5_cds_NP_116614.1 where
+    # they wanted >YFL039C ACT1 SGDID:S000001855. The fungal set still answers
+    # for everything the sibling does not have, which is every gene of the
+    # other 300-odd fungi.
     #
     # The alternative was their new backend.yeastgenome.org/locus/{name}/
     # blast_sequence endpoint, which also answers all three. Not taken: it puts
@@ -738,44 +753,44 @@ module SequenceServer
     # Keyed on [mod, version]. Nothing else needs it today, and a fallback is
     # a claim that two deployments describe the same organism, so it is listed
     # rather than guessed.
-    NAME_LOOKUP_FALLBACK = {
+    NAME_LOOKUP_PREFERRED = {
       %w[SGD R64-5-1f] => %w[SGD R64-5-1m]
     }.freeze
 
-    # Resolve a ?name= lookup against a sibling deployment's databases.
+    # Resolve a ?name= lookup against the preferred sibling's databases.
     #
     # Database.collection is thread-local while serving a request
     # (database.rb:187-196), so swapping it here is invisible to every other
     # request. It is restored before returning, because the caller goes on to
     # build the response from it.
-    def lookup_sequence_in_fallback(mod, version, name, type)
-      target = NAME_LOOKUP_FALLBACK[[mod, version]]
+    def lookup_sequence_in_preferred(mod, version, name, type)
+      target = NAME_LOOKUP_PREFERRED[[mod, version]]
       return nil unless target
 
       # Built here rather than through database_dir_for, which answers a
       # missing directory with `not_found`. That is a Sinatra `throw :halt`
       # rather than an exception, so it cannot be rescued and would turn an
       # undeployed sibling into a 404 for the whole search page. A missing
-      # fallback is not an error: the lookup found nothing, which is what it
+      # sibling is not an error: the lookup found nothing, which is what it
       # would have reported anyway.
-      fallback_dir = File.join(SequenceServer.config[:database_dir], target[0],
-                               target[1], 'databases')
-      return nil unless File.directory?(fallback_dir)
+      preferred_dir = File.join(SequenceServer.config[:database_dir], target[0],
+                                target[1], 'databases')
+      return nil unless File.directory?(preferred_dir)
 
-      # A scanner of its own, not makeblastdb(fallback_dir). That helper
+      # A scanner of its own, not makeblastdb(preferred_dir). That helper
       # memoises on @makeblastdb and ignores its argument
       # (routes.rb:615-617), so asking it for a second directory hands back
       # the first one's scanner and the collection never changes. The first
-      # version of this method did exactly that and the fallback silently did
+      # version of this method did exactly that and the lookup silently did
       # nothing.
-      scanner = MAKEBLASTDB.new(fallback_dir)
+      scanner = MAKEBLASTDB.new(preferred_dir)
       scanner.scan
       return nil unless scanner.any_formatted?
 
       saved = Database.all
       begin
         Database.collection = scanner.formatted_fastas
-        lookup_sequence_by_name(name, type, fallback_dir)
+        lookup_sequence_by_name(name, type, preferred_dir)
       ensure
         Database.collection = saved
       end
