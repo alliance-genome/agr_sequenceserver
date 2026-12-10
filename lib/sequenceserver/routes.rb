@@ -1,5 +1,9 @@
 require 'digest'
 require 'json'
+# URI.encode_www_form, for forwarding a query string into a redirect. Loaded
+# transitively by sinatra today, named here because a Location header should
+# not depend on that staying true.
+require 'uri'
 require 'tilt/erb'
 require 'sinatra/base'
 
@@ -121,7 +125,7 @@ module SequenceServer
       # way on every host rather than following directory order.
       latest = versions.max_by { |v| [v.scan(/\d+/).map(&:to_i), v] }
 
-      redirect to("/blast/#{mod}/#{latest}/"), 302
+      redirect to("/blast/#{mod}/#{latest}/#{forwarded_query}"), 302
     end
 
     # Returns features/roadmap page
@@ -459,7 +463,7 @@ module SequenceServer
       halt 404, 'No databases found' if versions.empty?
 
       latest = versions.max_by { |v| [v.scan(/\d+/).map(&:to_i), v] }
-      redirect to("/blast/#{mod}/#{latest}/"), 302
+      redirect to("/blast/#{mod}/#{latest}/#{forwarded_query}"), 302
     end
 
     get '/blast/:segment1/:segment2/?' do
@@ -554,8 +558,20 @@ module SequenceServer
       return { error: 'Job not found' }.to_json if job.nil?
       return if job.imported_xml_file
 
-      # Only read job.qfile if we are not going to use Database.retrieve.
-      searchdata[:query] = File.read(job.qfile) unless params[:query]
+      # Only read job.qfile if the caller has not asked for a specific sequence.
+      #
+      # ?name= counts as asking. A tab that has run a search keeps its job_id
+      # in sessionStorage and form.js sends it alongside whatever is in the
+      # URL, so opening /blast/SGD/R64-5-1m/?name=ACT1 in that tab used to
+      # load the earlier query instead of ACT1. SGD curators hit this on
+      # 2026-12-11, and worked around it by opening their links in a new tab.
+      #
+      # An explicit parameter in the URL is a newer and more specific
+      # instruction than a job remembered from earlier, so it wins. The rest
+      # of the job is still applied: the databases it searched and its
+      # advanced options are what make returning to a job useful, and nothing
+      # in the URL contradicts them.
+      searchdata[:query] = File.read(job.qfile) unless params[:query] || params[:name]
 
       # Which databases to pre-select.
       searchdata[:preSelectedDbs] = job.databases
@@ -689,6 +705,24 @@ module SequenceServer
     # The others are kept because they already worked and something may be
     # using them.
     PROTEIN_TYPE_ALIASES = %w[protein prot pep peptide aa].freeze
+
+    # The request's query string, ready to append to a redirect target.
+    #
+    # Both /blast/:mod/ redirects dropped it, so SGD's release-independent
+    # links lost their parameters: /blast/SGD/?name=ACT1 landed on
+    # /blast/SGD/R64-5-1m/ with an empty query box. SGD reported it as a 404
+    # on 2026-12-11; it was a 302 that discarded the question.
+    #
+    # Rebuilt from Sinatra's parsed params rather than passed through as
+    # request.query_string, so that what is forwarded is what the server
+    # understood, and anything it did not parse cannot ride along into a
+    # Location header.
+    def forwarded_query
+      forwarded = params.reject { |k, _| %w[mod segment1 segment2 splat captures].include?(k) }
+      return '' if forwarded.empty?
+
+      "?#{URI.encode_www_form(forwarded)}"
+    end
 
     # What `?type=` may say to ask for the genomic sequence, introns included.
     #
