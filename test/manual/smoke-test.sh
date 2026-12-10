@@ -251,6 +251,30 @@ jsoncheck "?name= with shell metacharacters is rejected" \
   "blast/$SGD_FUNGAL/searchdata.json?name=Y%27%3Bid%3B%23&type=dna" \
   "d.get('query') is None"
 
+# A release-independent link. SGD's gene pages carry the release in the path,
+# so every SGD genome release means editing all of their links. /blast/SGD/
+# already redirected to the current release but discarded the query string, so
+# the landing page had an empty query box. SGD reported it on 2026-12-11.
+header "/blast/SGD/ forwards ?name= to the current release" \
+  "blast/SGD/?name=ACT1" "Location" "/blast/SGD/[^/]+/\?name=ACT1$"
+
+header "/blast/SGD/ forwards ?type= as well" \
+  "blast/SGD/?name=ACT1&type=protein" "Location" "type=protein"
+
+# Not SGD-specific, so assert it where a second MOD proves the mechanism.
+header "/blast/WB/ forwards ?name= too" \
+  "blast/WB/?name=unc-22" "Location" "/blast/WB/WS[0-9]+/\?name=unc-22$"
+
+# Forwarding a query string into a Location header is the risk this feature
+# introduces, so it is asserted rather than reasoned about. The parameters are
+# rebuilt with URI.encode_www_form from Sinatra's parsed params rather than
+# passed through as request.query_string, so a CRLF stays percent-encoded and
+# cannot split the header.
+header "a CRLF in ?name= cannot split the redirect header" \
+  "blast/SGD/?name=ACT1%0d%0aX-Injected:+1" "Location" "%0D%0A"
+
+status "and no injected header comes back" "blast/SGD/?name=ACT1%0d%0aX-Injected:+1" "302"
+
 # --- 4. permanent URLs -----------------------------------------------------
 section "4. /blast/:mod/ permanent URLs"
 
