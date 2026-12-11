@@ -265,6 +265,26 @@ header "/blast/SGD/ forwards ?type= as well" \
 header "/blast/WB/ forwards ?name= too" \
   "blast/WB/?name=unc-22" "Location" "/blast/WB/WS[0-9]+/\?name=unc-22$"
 
+# The redirect must name https when it is reached over https, or the browser
+# pays a second 301 on every click. The container sees plain HTTP behind the
+# Alliance terminator, so request.scheme is the wrong source and
+# external_scheme reads the proxy header instead. SGD reported the extra hop
+# on 2026-12-11.
+#
+# Asserted with the header the Alliance proxy actually sends, since this
+# instance has no HTTPS=on and would otherwise correctly answer http.
+loc=$(curl -sI -H "X-Forwarded-Proto: https" "$BASE_URL/blast/SGD/?name=ACT1" \
+      | tr -d '\r' | awk 'BEGIN{IGNORECASE=1}/^location:/{ $1=""; sub(/^ /,""); print }')
+case "$loc" in
+  https://*) ok "the release redirect names https behind a TLS proxy" ;;
+  *) bad "the release redirect does not name https behind a TLS proxy" "got $loc" ;;
+esac
+
+case "$loc" in
+  *"?name=ACT1") ok "and still carries the parameters" ;;
+  *) bad "the https redirect dropped the parameters" "got $loc" ;;
+esac
+
 # Forwarding a query string into a Location header is the risk this feature
 # introduces, so it is asserted rather than reasoned about. The parameters are
 # rebuilt with URI.encode_www_form from Sinatra's parsed params rather than

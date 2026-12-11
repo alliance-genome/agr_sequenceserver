@@ -40,6 +40,15 @@ module SequenceServer
       # e.g. for example.org/our-sequenceserver set to '/our-sequenceserver'
       set :root_path_prefix, ''
 
+      # Do not reach for `set :absolute_redirects, false` here. It is a no-op
+      # under WEBrick, which rewrites a relative Location into an absolute one
+      # itself: httpresponse.rb:317-322 does
+      # `@header['location'] = @request_uri.merge(location).to_s`, and
+      # @request_uri carries the scheme the container saw. Tried on
+      # 2026-12-11; the Location came back absolute and http regardless. The
+      # scheme has to be chosen explicitly instead, which external_scheme
+      # does.
+
       set :layout, :'layout'
     end
 
@@ -125,7 +134,8 @@ module SequenceServer
       # way on every host rather than following directory order.
       latest = versions.max_by { |v| [v.scan(/\d+/).map(&:to_i), v] }
 
-      redirect to("/blast/#{mod}/#{latest}/#{forwarded_query}"), 302
+      redirect "#{external_scheme}://#{request.host_with_port}" \
+              "/blast/#{mod}/#{latest}/#{forwarded_query}", 302
     end
 
     # Returns features/roadmap page
@@ -263,15 +273,8 @@ module SequenceServer
         Database.collection = makeblastdb(env_database_dir).formatted_fastas
 
         job = Job.create(params)
-        # Use same protocol detection logic as templates to avoid mixed content issues
-        if request.env['HTTP_X_FORWARDED_PROTO'] == 'https' || request.port == 443 || ENV['HTTPS'] == 'on' || request.host.include?('alliancegenome.org')
-          protocol = 'https'
-        else
-          protocol = request.scheme
-        end
-        host = request.host_with_port
-
-        redirect_url = "#{protocol}://#{host}/blast/#{params[:segment1]}/#{params[:segment2]}/#{job.id}"
+        redirect_url = "#{external_scheme}://#{request.host_with_port}" \
+                       "/blast/#{params[:segment1]}/#{params[:segment2]}/#{job.id}"
         redirect to(redirect_url)
       end
     end
@@ -463,7 +466,8 @@ module SequenceServer
       halt 404, 'No databases found' if versions.empty?
 
       latest = versions.max_by { |v| [v.scan(/\d+/).map(&:to_i), v] }
-      redirect to("/blast/#{mod}/#{latest}/#{forwarded_query}"), 302
+      redirect "#{external_scheme}://#{request.host_with_port}" \
+              "/blast/#{mod}/#{latest}/#{forwarded_query}", 302
     end
 
     get '/blast/:segment1/:segment2/?' do
@@ -705,6 +709,27 @@ module SequenceServer
     # The others are kept because they already worked and something may be
     # using them.
     PROTEIN_TYPE_ALIASES = %w[protein prot pep peptide aa].freeze
+
+    # The scheme a client should use to come back to us.
+    #
+    # Not request.scheme. Dev and prod sit behind TLS terminators that speak
+    # plain HTTP to the container, so the request says http and a Location
+    # built from it sends the browser to http://www.alliancegenome.org/...,
+    # which then 301s to https. SGD reported that extra hop on every click on
+    # 2026-12-11.
+    #
+    # The four tests are the ones the POST redirect had inlined at :267 under
+    # the comment "same protocol detection logic as templates", which
+    # views/layout.erb also carries. Extracted here so the three agree by
+    # construction rather than by having been written the same way.
+    def external_scheme
+      return 'https' if request.env['HTTP_X_FORWARDED_PROTO'] == 'https'
+      return 'https' if request.port == 443
+      return 'https' if ENV['HTTPS'] == 'on'
+      return 'https' if request.host.include?('alliancegenome.org')
+
+      request.scheme
+    end
 
     # The request's query string, ready to append to a redirect target.
     #
